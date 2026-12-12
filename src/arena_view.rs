@@ -422,7 +422,7 @@ pub fn draw_arena_world(a: &Assets, g: &ArenaGame, glow: bool, now: f64) {
     let mut mesh = Mesh {
         vertices: vec![],
         indices: vec![],
-        texture: None,
+        texture: Some(a.atlas.clone()),
     };
     for (q, kind, r) in items {
         match kind {
@@ -438,7 +438,7 @@ pub fn draw_arena_world(a: &Assets, g: &ArenaGame, glow: bool, now: f64) {
                 let col = FOOD_COLORS
                     [((c[0] * 7 + c[1] * 13 + c[2] * 17 + c[3] * 23) as usize) % FOOD_COLORS.len()];
                 if glow {
-                    draw_circle(q.x, q.y, r * 1.2, scale(col, 0.8));
+                    a.disc(q.pos(), r * 1.2, scale(col, 0.8));
                 } else {
                     a.halo(q.pos(), r * 3.0, with_alpha(col, 0.35));
                     a.sphere(false, q.pos(), r, col);

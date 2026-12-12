@@ -691,7 +691,10 @@ mod tests {
         match igd_next::search_gateway(opts) {
             Err(e) => eprintln!("UPNP: router did not answer: {}", e),
             Ok(g) => match g.get_external_ip() {
-                Ok(ip) => eprintln!("UPNP: router answered, external IP shared = {}", is_shared_ip(ip)),
+                Ok(ip) => eprintln!(
+                    "UPNP: router answered, external IP shared = {}",
+                    is_shared_ip(ip)
+                ),
                 Err(e) => eprintln!("UPNP: router answered, no external IP: {}", e),
             },
         }

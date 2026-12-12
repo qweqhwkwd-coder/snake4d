@@ -440,18 +440,25 @@ impl View {
 
 // ------------------------------------------------------------------ assets
 
-struct Sphere {
-    diff: Texture2D,
-    spec: Texture2D,
-}
+/// Все спрайты мира (шары, блики, ореолы, кружки и белый пиксель для трубок) лежат в одной
+/// текстуре. macroquad склеивает подряд идущие рисунки с одной текстурой в один вызов отрисовки,
+/// а под каждый вызов держит свой буфер ~400 КБ и не отдаёт его обратно. С отдельными текстурами
+/// на арене выходили сотни вызовов за кадр и память росла до 1.5 ГБ.
+const ATLAS: (f32, f32) = (512.0, 256.0);
+const AT_SCALY_DIFF: Rect = Rect::new(0.0, 0.0, 128.0, 128.0);
+const AT_SCALY_SPEC: Rect = Rect::new(128.0, 0.0, 128.0, 128.0);
+const AT_SMOOTH_DIFF: Rect = Rect::new(256.0, 0.0, 128.0, 128.0);
+const AT_SMOOTH_SPEC: Rect = Rect::new(384.0, 0.0, 128.0, 128.0);
+const AT_HALO: Rect = Rect::new(0.0, 128.0, 64.0, 64.0);
+const AT_DISC: Rect = Rect::new(64.0, 128.0, 64.0, 64.0);
+/// Середина белого квадрата 128..144 - сюда смотрят текстурные координаты трубок.
+const AT_WHITE_UV: (f32, f32) = (136.0 / ATLAS.0, 136.0 / ATLAS.1);
 
 struct Assets {
     background: Texture2D,
     stars: Vec<(f32, f32, f32)>,         // x, y (0..1), яркость
     twinkles: Vec<(f32, f32, f32, f32)>, // x, y, скорость, фаза
-    scaly: Sphere,
-    smooth: Sphere,
-    halo: Texture2D,
+    atlas: Texture2D,
     vignette: Texture2D,
     font: Option<Font>,
     bold: Option<Font>,
@@ -495,9 +502,7 @@ impl Assets {
             background: Self::make_background(),
             stars,
             twinkles,
-            scaly: Self::make_sphere(128, true),
-            smooth: Self::make_sphere(128, false),
-            halo: Self::make_halo(64),
+            atlas: Self::make_atlas(),
             vignette: Self::make_vignette(),
             font,
             bold,
@@ -551,8 +556,53 @@ impl Assets {
         linear(Texture2D::from_image(&img))
     }
 
+    fn make_atlas() -> Texture2D {
+        let mut atlas = Image::gen_image_color(
+            ATLAS.0 as u16,
+            ATLAS.1 as u16,
+            Color::new(1.0, 1.0, 1.0, 0.0),
+        );
+        let mut put = |img: &Image, at: Rect| {
+            for y in 0..img.height as u32 {
+                for x in 0..img.width as u32 {
+                    atlas.set_pixel(at.x as u32 + x, at.y as u32 + y, img.get_pixel(x, y));
+                }
+            }
+        };
+        let (diff, spec) = Self::make_sphere(128, true);
+        put(&diff, AT_SCALY_DIFF);
+        put(&spec, AT_SCALY_SPEC);
+        let (diff, spec) = Self::make_sphere(128, false);
+        put(&diff, AT_SMOOTH_DIFF);
+        put(&spec, AT_SMOOTH_SPEC);
+        put(&Self::make_halo(64), AT_HALO);
+        put(&Self::make_disc(64), AT_DISC);
+        put(
+            &Image::gen_image_color(16, 16, WHITE),
+            Rect::new(128.0, 128.0, 16.0, 16.0),
+        );
+        linear(Texture2D::from_image(&atlas))
+    }
+
+    /// Белый круг со сглаженным краем (вместо draw_circle внутри сцены).
+    fn make_disc(size: u16) -> Image {
+        let mut img = Image::gen_image_color(size, size, Color::new(1.0, 1.0, 1.0, 0.0));
+        let c = size as f32 / 2.0;
+        for y in 0..size as u32 {
+            for x in 0..size as u32 {
+                let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+                img.set_pixel(
+                    x,
+                    y,
+                    Color::new(1.0, 1.0, 1.0, (c - 1.0 - d + 0.5).clamp(0.0, 1.0)),
+                );
+            }
+        }
+        img
+    }
+
     /// Сфера с освещением: диффуз в оттенках серого (красится цветом при рисовании) + белый блик.
-    fn make_sphere(size: u16, scaly: bool) -> Sphere {
+    fn make_sphere(size: u16, scaly: bool) -> (Image, Image) {
         let mut diff = Image::gen_image_color(size, size, Color::new(0.0, 0.0, 0.0, 0.0));
         let mut spec = Image::gen_image_color(size, size, Color::new(1.0, 1.0, 1.0, 0.0));
         let c = (size as f32 - 1.0) / 2.0;
@@ -598,13 +648,10 @@ impl Assets {
                 );
             }
         }
-        Sphere {
-            diff: linear(Texture2D::from_image(&diff)),
-            spec: linear(Texture2D::from_image(&spec)),
-        }
+        (diff, spec)
     }
 
-    fn make_halo(size: u16) -> Texture2D {
+    fn make_halo(size: u16) -> Image {
         let mut img = Image::gen_image_color(size, size, Color::new(1.0, 1.0, 1.0, 0.0));
         let c = size as f32 / 2.0;
         for y in 0..size as u32 {
@@ -617,7 +664,7 @@ impl Assets {
                 );
             }
         }
-        linear(Texture2D::from_image(&img))
+        img
     }
 
     fn make_vignette() -> Texture2D {
@@ -637,22 +684,38 @@ impl Assets {
         linear(Texture2D::from_image(&img))
     }
 
+    /// Кусок атласа в квадрат радиуса r вокруг pos.
+    fn sprite(&self, at: Rect, pos: Vec2, r: f32, color: Color) {
+        draw_texture_ex(
+            &self.atlas,
+            pos.x - r,
+            pos.y - r,
+            color,
+            DrawTextureParams {
+                dest_size: Some(vec2(2.0 * r, 2.0 * r)),
+                source: Some(at),
+                ..Default::default()
+            },
+        );
+    }
+
     fn sphere(&self, scaly: bool, pos: Vec2, r: f32, color: Color) {
-        let s = if scaly { &self.scaly } else { &self.smooth };
-        let p = DrawTextureParams {
-            dest_size: Some(vec2(2.0 * r, 2.0 * r)),
-            ..Default::default()
+        let (diff, spec) = if scaly {
+            (AT_SCALY_DIFF, AT_SCALY_SPEC)
+        } else {
+            (AT_SMOOTH_DIFF, AT_SMOOTH_SPEC)
         };
-        draw_texture_ex(&s.diff, pos.x - r, pos.y - r, color, p.clone());
-        draw_texture_ex(&s.spec, pos.x - r, pos.y - r, WHITE, p);
+        self.sprite(diff, pos, r, color);
+        self.sprite(spec, pos, r, WHITE);
+    }
+
+    /// Сплошной кружок из атласа: не разрывает склейку вызовов, в отличие от draw_circle.
+    fn disc(&self, pos: Vec2, r: f32, color: Color) {
+        self.sprite(AT_DISC, pos, r, color);
     }
 
     fn halo(&self, pos: Vec2, r: f32, color: Color) {
-        let p = DrawTextureParams {
-            dest_size: Some(vec2(2.0 * r, 2.0 * r)),
-            ..Default::default()
-        };
-        draw_texture_ex(&self.halo, pos.x - r, pos.y - r, color, p);
+        self.sprite(AT_HALO, pos, r, color);
     }
 
     fn text(&self, s: &str, x: f32, y: f32, size: u16, color: Color, bold: bool) {
@@ -1039,8 +1102,14 @@ fn tube_shade(col: Color, n: Vec3, glow: bool) -> Color {
 }
 
 fn push_vertex(mesh: &mut Mesh, pos: Vec2, col: Color) {
-    mesh.vertices
-        .push(Vertex::new(pos.x, pos.y, 0.0, 0.0, 0.0, col));
+    mesh.vertices.push(Vertex::new(
+        pos.x,
+        pos.y,
+        0.0,
+        AT_WHITE_UV.0,
+        AT_WHITE_UV.1,
+        col,
+    ));
 }
 
 /// Кусок трубки между двумя кольцами.
@@ -1256,7 +1325,7 @@ fn draw_tube_part(mesh: &mut Mesh, rings: &[Ring], part: TubePart, glow: bool) {
 /// Голова: чешуйчатая сфера, глаза смотрят по направлению движения face, иногда язык.
 fn draw_head(a: &Assets, q: Proj, r: f32, face: Vec2, col: Color, glow: bool, tongue: bool) {
     if glow {
-        draw_circle(q.x, q.y, r, scale(col, 0.75));
+        a.disc(q.pos(), r, scale(col, 0.75));
         return;
     }
     let side = vec2(-face.y, face.x);
@@ -1265,10 +1334,10 @@ fn draw_head(a: &Assets, q: Proj, r: f32, face: Vec2, col: Color, glow: bool, to
     // глаза смотрят туда, куда ползёт змея
     for s in [-1.0, 1.0] {
         let e = q.pos() + face * r * 0.38 + side * r * 0.5 * s;
-        draw_circle(e.x, e.y, r * 0.28, Color::new(1.0, 0.97, 0.75, 1.0));
+        a.disc(e, r * 0.28, Color::new(1.0, 0.97, 0.75, 1.0));
         let pu = e + face * r * 0.1;
-        draw_circle(pu.x, pu.y, r * 0.16, Color::new(0.05, 0.05, 0.05, 1.0));
-        draw_circle(pu.x - r * 0.05, pu.y - r * 0.06, r * 0.055, WHITE);
+        a.disc(pu, r * 0.16, Color::new(0.05, 0.05, 0.05, 1.0));
+        a.disc(pu - vec2(r * 0.05, r * 0.06), r * 0.055, WHITE);
     }
     if tongue {
         let red = Color::new(0.95, 0.15, 0.25, 1.0);
@@ -1535,7 +1604,7 @@ fn draw_world(f: &Frame, glow: bool) {
     let mut mesh = Mesh {
         vertices: vec![],
         indices: vec![],
-        texture: None,
+        texture: Some(a.atlas.clone()),
     };
     for (q, kind, r) in items {
         match kind {
@@ -1546,7 +1615,7 @@ fn draw_world(f: &Frame, glow: bool) {
             Kind::Tube(..) => {}
             Kind::Food(dw) => {
                 if glow {
-                    draw_circle(q.x, q.y, r * 1.1, Color::new(1.0, 0.2, 0.3, 1.0));
+                    a.disc(q.pos(), r * 1.1, Color::new(1.0, 0.2, 0.3, 1.0));
                 } else {
                     // ореол еды тоже подсказывает, выше она по W или ниже
                     let halo = if dw > 0 {
@@ -1559,9 +1628,8 @@ fn draw_world(f: &Frame, glow: bool) {
                     a.halo(q.pos(), r * 4.0, halo);
                     a.sphere(false, q.pos(), r, Color::new(1.0, 0.28, 0.32, 1.0));
                     let ang = secs * 2.5;
-                    draw_circle(
-                        q.x + ang.cos() * r * 1.9,
-                        q.y + ang.sin() * r * 0.8,
+                    a.disc(
+                        q.pos() + vec2(ang.cos() * r * 1.9, ang.sin() * r * 0.8),
                         (2.0 * q.k).max(1.0),
                         Color::new(1.0, 0.8, 0.85, 1.0),
                     );
@@ -2906,6 +2974,10 @@ async fn main() {
         demo(&dir, &assets, &mut glow, &mut ui).await;
         return;
     }
+    if let Ok(secs) = std::env::var("SNAKE4D_SOAK") {
+        soak(secs.parse().unwrap_or(120.0), &assets, &mut glow, &mut ui).await;
+        return;
+    }
 
     let mut game = Game::new(false);
     let mut view = View::new();
@@ -3244,6 +3316,130 @@ async fn shot(dir: &str, name: &str, f: &Frame<'_>, glow: &mut Glow) {
 }
 
 /// Демо-режим: автопилот играет сам, сохраняются кадры. Заодно проверка логики.
+/// Долгий прогон для проверки памяти: по кругу меню, одиночка на автопилоте, арена с ботами,
+/// иногда меняется размер окна. Память замеряется снаружи. SNAKE4D_SOAK=<секунды>.
+/// Фаза пишется в snake4d_soak.txt рядом с exe, чтобы сопоставить с замерами.
+async fn soak(total: f64, a: &Assets, glow: &mut Glow, ui: &mut Ui) {
+    let log = best_path().with_file_name("snake4d_soak.txt");
+    let start = get_time();
+    let mut game = Game::new(false);
+    let mut view = View::new();
+    let mut arena = arena_view::ArenaGame::new(start, 1);
+    arena.arena.snakes[arena.me].bot = true;
+    let menu = Menu {
+        screen: Screen::Title,
+        sel: 0,
+        mouse: Vec2::ZERO,
+        name: String::new(),
+        ip: String::new(),
+        lan_ip: None,
+        note: None,
+    };
+    let mut last_step = start;
+    let mut last_phase = usize::MAX;
+    let mut last_resize = start;
+    let mut big = false;
+    // SNAKE4D_SOAK_PHASE=3 - только арена со сменой размера, SNAKE4D_SOAK_EVERY - как часто (с)
+    let forced: Option<usize> = std::env::var("SNAKE4D_SOAK_PHASE")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let every: f64 = std::env::var("SNAKE4D_SOAK_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.5);
+    // SNAKE4D_SOAK_SIZE=1900x1000 - размер окна на весь прогон
+    if let Some((w, h)) = std::env::var("SNAKE4D_SOAK_SIZE")
+        .ok()
+        .and_then(|v| {
+            v.split_once('x')
+                .map(|(w, h)| (w.parse::<f32>(), h.parse::<f32>()))
+        })
+        .and_then(|(w, h)| Some((w.ok()?, h.ok()?)))
+    {
+        request_new_screen_size(w, h);
+    }
+    // SNAKE4D_SOAK_EMPTY=1: пустое окно, только смена размера - для сравнения с игрой
+    if std::env::var("SNAKE4D_SOAK_EMPTY").is_ok() {
+        while get_time() - start < total {
+            let now = get_time();
+            if now - last_resize > 1.5 && (now - start) > 15.0 {
+                last_resize = now;
+                big = !big;
+                let (w, h) = if big {
+                    (1300.0, 900.0)
+                } else {
+                    (1000.0, 760.0)
+                };
+                request_new_screen_size(w, h);
+            }
+            clear_background(BLACK);
+            next_frame().await;
+        }
+        return;
+    }
+    while get_time() - start < total {
+        let now = get_time();
+        let t = now - start;
+        // 0 меню, 1 одиночка, 2 арена, 3 арена + смена размера окна; по 15 секунд
+        let phase = forced.unwrap_or((t / 15.0) as usize % 4);
+        if phase != last_phase {
+            last_phase = phase;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .and_then(|mut f| {
+                    use std::io::Write;
+                    writeln!(f, "{:.0} phase {}", t, phase)
+                });
+        }
+        if phase == 3 && now - last_resize > every {
+            last_resize = now;
+            big = !big;
+            if big {
+                request_new_screen_size(1300.0, 900.0);
+            } else {
+                request_new_screen_size(1000.0, 760.0);
+            }
+        }
+        match phase {
+            0 | 1 => {
+                if now - last_step >= 0.05 {
+                    last_step = now;
+                    if game.over || game.snake.len() > 60 {
+                        game = Game::new(false);
+                    }
+                    game.direction = game.autopilot();
+                    game.step(now);
+                    game.eaten = None;
+                }
+                view.a_xw += 0.3 * get_frame_time();
+                ui.in_menu = phase == 0;
+                draw_frame(
+                    &Frame {
+                        game: &game,
+                        view: &view,
+                        a,
+                        ui,
+                        particles: &[],
+                        now,
+                    },
+                    glow,
+                );
+                ui.in_menu = false;
+                if phase == 0 {
+                    draw_menu(a, &menu, ui, now);
+                }
+            }
+            _ => {
+                arena.update(now, get_frame_time(), ui, &Sfx::silent());
+                arena_view::draw_arena_frame(a, &arena, glow, ui, now);
+            }
+        }
+        next_frame().await;
+    }
+}
+
 async fn demo(dir: &str, a: &Assets, glow: &mut Glow, ui: &mut Ui) {
     rand::srand(3);
     let mut view = View::new();
