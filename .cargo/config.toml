@@ -1,0 +1,4 @@
+# GNU-тулчейн без MinGW не умеет "raw-dylib" (нет dlltool), а новый getrandom
+# (его тянет UPnP-библиотека) использует его на Windows. Старый способ через advapi32 работает везде.
+[target.x86_64-pc-windows-gnu]
+rustflags = ['--cfg', 'getrandom_backend="windows_legacy"']

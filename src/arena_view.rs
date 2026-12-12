@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::arena::{self, Arena, Event, Reason, SIZE};
-use crate::net::{self, Client, NetMsg, Server, ToClient};
+use crate::net::{self, Client, NetMsg, PortMapping, PortStatus, Server, ToClient};
 
 /// Длительность хода на арене, сек.
 pub const ARENA_TICK: f64 = arena::TICK;
@@ -52,8 +52,10 @@ pub struct Online {
     pending: Vec<(u32, Cell)>,
     pub seated: bool,
     pub error: Option<String>,
-    /// Куда подключаться: для хоста - его адрес для друзей.
+    /// Куда подключаться: для хоста - его адрес в локальной сети.
     pub address: String,
+    /// Хост: автопроброс порта на роутере.
+    pub upnp: Option<PortMapping>,
 }
 
 /// Координаты клетки арены -> точка тессеракта (-1..1 по каждой оси).
@@ -133,6 +135,7 @@ impl ArenaGame {
                 seated: false,
                 error: None,
                 address,
+                upnp: None,
             }),
         }
     }
@@ -595,10 +598,7 @@ pub fn draw_arena_hud(a: &Assets, g: &ArenaGame, ui: &Ui, now: f64) {
                 arena.snakes.len() - humans
             );
             if o.server.is_some() {
-                format!(
-                    "ARENA  ·  hosting  ·  {}  ·  friends join {}",
-                    who, o.address
-                )
+                format!("ARENA  ·  hosting  ·  {}", who)
             } else {
                 format!("ARENA  ·  online at {}  ·  {}", o.address, who)
             }
@@ -614,6 +614,40 @@ pub fn draw_arena_hud(a: &Assets, g: &ArenaGame, ui: &Ui, now: f64) {
         Color::new(1.0, 0.75, 0.4, 1.0),
         true,
     );
+
+    // хост: по какому адресу подключаться друзьям
+    if let Some(o) = g.online.as_ref().filter(|o| o.server.is_some()) {
+        let green = Color::new(0.45, 1.0, 0.6, 1.0);
+        let yellow = Color::new(1.0, 0.8, 0.4, 1.0);
+        let (line, col) = match o.upnp.as_ref().map(|u| u.status()) {
+            Some(PortStatus::Open(ip)) => (
+                format!("internet: {}   ·   same Wi-Fi: {}", ip, o.address),
+                green,
+            ),
+            Some(PortStatus::Trying) => (
+                format!(
+                    "opening a port on the router...   ·   same Wi-Fi: {}",
+                    o.address
+                ),
+                dim,
+            ),
+            Some(PortStatus::SharedIp(_)) => (
+                format!(
+                    "same Wi-Fi only: {}   ·   your provider's IP is shared, internet friends can't reach you",
+                    o.address
+                ),
+                yellow,
+            ),
+            Some(PortStatus::Failed(why)) => (
+                format!("same Wi-Fi only: {}   ·   {}", o.address, why),
+                yellow,
+            ),
+            None => (format!("same Wi-Fi: {}", o.address), dim),
+        };
+        let lw = a.measure(&line, 14, true).width + 30.0;
+        panel(Rect::new(sw / 2.0 - lw / 2.0, 44.0, lw, 26.0), 0.6);
+        a.text_c(&line, sw / 2.0, 57.0, 14, col, true);
+    }
 
     let mut bx = 12.0;
     for (key, label, on) in [

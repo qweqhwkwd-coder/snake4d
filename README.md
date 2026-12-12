@@ -40,15 +40,18 @@ Written in Rust with [macroquad](https://github.com/not-fl3/macroquad). No asset
 
 One player hosts and the others join by IP. There are no accounts and no central server.
 
-1. **Host:** open MULTIPLAYER, type your name, press **HOST GAME**. The screen shows the address friends should use. When Windows Firewall asks, allow Snake 4D (private networks are enough for Wi-Fi play).
+1. **Host:** open MULTIPLAYER, type your name, press **HOST GAME**. The game asks your router to open port 40404 (UPnP) and shows the addresses at the top of the screen: **internet** for friends anywhere, **same Wi-Fi** for friends nearby. When Windows Firewall asks, allow Snake 4D (tick public networks too for internet play).
 2. **Friends:** open MULTIPLAYER, type the host's IP into **HOST IP**, press **JOIN**.
 
 | Where your friends are | Which IP to use |
 |---|---|
-| Same Wi-Fi or LAN | the host's local IP, shown under HOST GAME |
-| Over the internet | everyone installs the same VPN app ([Radmin VPN](https://www.radmin-vpn.com/), [ZeroTier](https://www.zerotier.com/) or [Tailscale](https://tailscale.com/)) and joins one network; use the host's IP from that app |
+| Same Wi-Fi or LAN | the **same Wi-Fi** address |
+| Anywhere, and the top line is green | the **internet** address: the router opened the port by itself |
+| Anywhere, and the top line is yellow | the router couldn't open the port: UPnP is off, the provider gives a shared IP (CGNAT, typical for mobile internet and phone hotspots), or the router refused. Then forward TCP port **40404** to the host by hand, use a tunnel like [playit.gg](https://playit.gg/) (friends type its `name:port` address), or put everyone in one VPN ([Radmin VPN](https://www.radmin-vpn.com/), [ZeroTier](https://www.zerotier.com/), [Tailscale](https://tailscale.com/)) and use the host's IP from it |
 
-Port forwarding on the router also works: forward TCP port **40404** to the host. Everyone needs the same version of the game.
+The port is closed again when the host leaves the arena with Esc. If the game is closed some other way, the router drops the rule within 2 hours. Everyone needs the same version of the game.
+
+To check whether your router answers UPnP without opening anything: `cargo test --release upnp_probe -- --ignored --nocapture`.
 
 When the host leaves, the game ends for everyone. When a player leaves, a bot takes over their snake.
 
@@ -92,7 +95,7 @@ cargo run --release
 
 Run the game-logic tests with `cargo test`.
 
-**Windows + GNU toolchain:** `libs/libimm32.a` is included because that toolchain doesn't ship it. It is the import library from the [winapi](https://github.com/retep998/winapi-rs) crate (MIT/Apache-2.0). With the MSVC toolchain it isn't needed.
+**Windows + GNU toolchain:** `libs/libimm32.a` is included because that toolchain doesn't ship it. It is the import library from the [winapi](https://github.com/retep998/winapi-rs) crate (MIT/Apache-2.0). With the MSVC toolchain it isn't needed. `.cargo/config.toml` switches `getrandom` to a backend that this toolchain can link without MinGW's `dlltool`.
 
 ## Project layout
 

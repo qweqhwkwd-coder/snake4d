@@ -120,6 +120,122 @@ pub fn local_ip() -> Option<String> {
     (!ip.is_unspecified()).then(|| ip.to_string())
 }
 
+// ------------------------------------------------------------------ UPnP
+
+/// Что получилось с открытием порта на роутере.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PortStatus {
+    Trying,
+    /// Порт открыт: друзья из интернета подключаются по этому IP.
+    Open(String),
+    /// Порт открыт, но провайдер дал общий («серый») IP - снаружи всё равно не достучаться.
+    SharedIp(String),
+    Failed(String),
+}
+
+/// Серый IP: частная сеть или CGNAT провайдера (100.64.0.0/10).
+pub fn is_shared_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private() || v4.is_loopback() || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
+/// Автопроброс порта (UPnP): игра просит роутер пускать входящие на PORT к этому компьютеру.
+/// Работает в фоне; при выходе из игры правило снимается.
+pub struct PortMapping {
+    status: Arc<std::sync::Mutex<PortStatus>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl PortMapping {
+    pub fn start(port: u16) -> PortMapping {
+        let status = Arc::new(std::sync::Mutex::new(PortStatus::Trying));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (st, flag) = (status.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let set = |v: PortStatus| *st.lock().unwrap() = v;
+            let gateway = match map_port(port) {
+                Ok((g, ip)) => {
+                    let ext = ip.to_string();
+                    set(if is_shared_ip(ip) {
+                        PortStatus::SharedIp(ext)
+                    } else {
+                        PortStatus::Open(ext)
+                    });
+                    g
+                }
+                Err(e) => return set(PortStatus::Failed(e)),
+            };
+            // правило выдано на 2 часа: продлеваем каждый час, пока идёт игра
+            let mut since = Instant::now();
+            while !flag.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                if since.elapsed() > Duration::from_secs(3600) {
+                    since = Instant::now();
+                    let _ = add_mapping(&gateway, port);
+                }
+            }
+            let _ = gateway.remove_port(igd_next::PortMappingProtocol::TCP, port);
+        });
+        PortMapping { status, stop }
+    }
+
+    pub fn status(&self) -> PortStatus {
+        self.status.lock().unwrap().clone()
+    }
+}
+
+impl Drop for PortMapping {
+    fn drop(&mut self) {
+        // поток сам снимет правило; не ждём его, чтобы окно не подвисало
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn add_mapping(g: &igd_next::Gateway, port: u16) -> Result<(), igd_next::AddPortError> {
+    use igd_next::{AddPortError, PortMappingProtocol::TCP};
+    let ip: std::net::IpAddr = local_ip()
+        .and_then(|s| s.parse().ok())
+        .ok_or(AddPortError::ActionNotAuthorized)?;
+    let local = SocketAddr::new(ip, port);
+    match g.add_port(TCP, port, local, 7200, "Snake 4D") {
+        Err(AddPortError::OnlyPermanentLeasesSupported) => {
+            g.add_port(TCP, port, local, 0, "Snake 4D")
+        }
+        r => r,
+    }
+}
+
+fn map_port(port: u16) -> Result<(igd_next::Gateway, std::net::IpAddr), String> {
+    use igd_next::AddPortError;
+    let lan: std::net::IpAddr = local_ip()
+        .and_then(|s| s.parse().ok())
+        .ok_or("this computer is not on a network")?;
+    let mut opts = igd_next::SearchOptions::default();
+    opts.bind_addr = SocketAddr::new(lan, 0);
+    opts.timeout = Some(Duration::from_secs(4));
+    let g = igd_next::search_gateway(opts)
+        .map_err(|_| "the router didn't answer: UPnP is off or not supported".to_string())?;
+    let ext = g
+        .get_external_ip()
+        .map_err(|_| "the router didn't tell its internet IP".to_string())?;
+    match add_mapping(&g, port) {
+        Ok(()) => Ok((g, ext)),
+        Err(AddPortError::PortInUse) => Err(format!(
+            "port {} on the router is taken by another computer",
+            port
+        )),
+        Err(AddPortError::ActionNotAuthorized) => {
+            Err("the router refused to open the port".to_string())
+        }
+        Err(e) => Err(format!("the router refused: {}", e)),
+    }
+}
+
 // ------------------------------------------------------------------ server
 
 pub struct Server {
@@ -551,5 +667,33 @@ mod tests {
             .port();
         let mut c = Client::start(&format!("127.0.0.1:{}", port), "Ann");
         assert!(wait(&mut c, |m| matches!(m, NetMsg::Lost(_))));
+    }
+
+    #[test]
+    fn shared_ips_are_detected() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert!(is_shared_ip(ip("192.168.1.5")));
+        assert!(is_shared_ip(ip("10.2.3.4")));
+        assert!(is_shared_ip(ip("100.72.1.1")));
+        assert!(!is_shared_ip(ip("100.128.0.1")));
+        assert!(!is_shared_ip(ip("85.140.12.7")));
+    }
+
+    /// Только чтение: отвечает ли роутер по UPnP и какой у него внешний IP. Ничего не открывает.
+    /// Запуск: cargo test --release upnp_probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn upnp_probe() {
+        let lan: std::net::IpAddr = local_ip().unwrap().parse().unwrap();
+        let mut opts = igd_next::SearchOptions::default();
+        opts.bind_addr = SocketAddr::new(lan, 0);
+        opts.timeout = Some(Duration::from_secs(4));
+        match igd_next::search_gateway(opts) {
+            Err(e) => eprintln!("UPNP: router did not answer: {}", e),
+            Ok(g) => match g.get_external_ip() {
+                Ok(ip) => eprintln!("UPNP: router answered, external IP shared = {}", is_shared_ip(ip)),
+                Err(e) => eprintln!("UPNP: router answered, no external IP: {}", e),
+            },
+        }
     }
 }

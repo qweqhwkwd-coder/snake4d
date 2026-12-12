@@ -3024,8 +3024,13 @@ async fn main() {
                                 .lan_ip
                                 .clone()
                                 .unwrap_or_else(|| "this computer's IP".into());
-                            arena_game =
-                                Some(arena_view::ArenaGame::online(client, Some(server), address));
+                            let mut g =
+                                arena_view::ArenaGame::online(client, Some(server), address);
+                            // друзьям из интернета: просим роутер открыть порт (UPnP)
+                            if let Some(o) = &mut g.online {
+                                o.upnp = Some(net::PortMapping::start(net::PORT));
+                            }
+                            arena_game = Some(g);
                             menu.screen = Screen::Arena;
                             menu.note = None;
                             play(&ui, &sfx.eat);
