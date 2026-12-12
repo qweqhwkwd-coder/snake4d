@@ -15,6 +15,7 @@
 
 mod arena;
 mod arena_view;
+mod net;
 
 use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound};
 use macroquad::miniquad::{BlendFactor, BlendState, Equation};
@@ -2198,12 +2199,17 @@ enum Screen {
     Modes,
     Playing,
     Arena,
+    Online,
 }
 
 struct Menu {
     screen: Screen,
     sel: usize,
     mouse: Vec2, // где мышь была в прошлом кадре: наведение меняет выбор, только если мышь двигали
+    name: String,
+    ip: String,
+    lan_ip: Option<String>,
+    note: Option<String>, // ошибка на экране сетевой игры
 }
 
 enum MenuAction {
@@ -2211,17 +2217,143 @@ enum MenuAction {
     Quit,
     Play(Mode),
     Arena,
+    Host,
+    Join,
 }
 
-const TITLE_ITEMS: [(&str, &str, bool); 3] = [
+const TITLE_ITEMS: [(&str, &str, bool); 4] = [
     ("SINGLE PLAYER", "three modes, from rookie to pro", true),
-    ("ARENA", "4D slither vs bots  ·  online coming soon", true),
+    ("ARENA", "4D slither vs 5 bots  ·  offline", true),
+    ("MULTIPLAYER", "host a game or join a friend by IP", true),
     ("QUIT", "", true),
 ];
 
+/// Экран сетевой игры: поле имени, кнопка хоста, поле IP, кнопка подключения, назад.
+const ONLINE_FIELDS: [bool; 5] = [true, false, true, false, false];
+
+fn online_rects() -> Vec<Rect> {
+    let (sw, sh) = (screen_width(), screen_height());
+    let hs = [56.0, 66.0, 56.0, 66.0, 48.0];
+    let gaps = [12.0, 34.0, 12.0, 30.0, 0.0];
+    let mut y = sh * 0.25;
+    (0..5)
+        .map(|i| {
+            let r = Rect::new(sw / 2.0 - 210.0, y, 420.0, hs[i]);
+            y += hs[i] + gaps[i];
+            r
+        })
+        .collect()
+}
+
+fn net_path() -> std::path::PathBuf {
+    best_path().with_file_name("snake4d_net.txt")
+}
+
+/// Последние ник и IP, чтобы не вводить заново.
+fn load_net() -> (String, String) {
+    let text = std::fs::read_to_string(net_path()).unwrap_or_default();
+    let get = |k: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    (get("name="), get("ip="))
+}
+
+fn save_net(name: &str, ip: &str) {
+    let _ = std::fs::write(net_path(), format!("name={}\nip={}\n", name, ip));
+}
+
+fn online_input(menu: &mut Menu) -> MenuAction {
+    let rects = online_rects();
+    let m: Vec2 = mouse_position().into();
+    if m != menu.mouse {
+        menu.mouse = m;
+        if let Some(i) = rects.iter().position(|r| r.contains(m)) {
+            menu.sel = i;
+        }
+    }
+    let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+    if is_key_pressed(KeyCode::Up) || (is_key_pressed(KeyCode::Tab) && shift) {
+        menu.sel = (menu.sel + 4) % 5;
+    } else if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::Tab) {
+        menu.sel = (menu.sel + 1) % 5;
+    }
+
+    // ввод текста в выбранное поле
+    let chars: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
+    if ONLINE_FIELDS[menu.sel] {
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let field = if menu.sel == 0 {
+            &mut menu.name
+        } else {
+            &mut menu.ip
+        };
+        let ok = |c: char| {
+            if menu.sel == 0 {
+                !c.is_control()
+            } else {
+                c.is_ascii_alphanumeric() || ".:-[]".contains(c)
+            }
+        };
+        let max = if menu.sel == 0 { 14 } else { 60 };
+        let mut typed: Vec<char> = chars.into_iter().filter(|&c| ok(c)).collect();
+        if ctrl && is_key_pressed(KeyCode::V) {
+            if let Some(t) = macroquad::miniquad::window::clipboard_get() {
+                typed.extend(t.trim().chars().filter(|&c| ok(c)));
+            }
+        }
+        for c in typed {
+            if field.chars().count() < max {
+                field.push(c);
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            field.pop();
+        }
+    }
+
+    if is_key_pressed(KeyCode::Escape) {
+        menu.screen = Screen::Title;
+        menu.sel = 2;
+        menu.note = None;
+        return MenuAction::None;
+    }
+    let activate = is_key_pressed(KeyCode::Enter)
+        || is_key_pressed(KeyCode::KpEnter)
+        || (is_mouse_button_pressed(MouseButton::Left) && rects[menu.sel].contains(m));
+    if !activate {
+        return MenuAction::None;
+    }
+    match menu.sel {
+        0 | 2 => {
+            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                menu.sel += 1;
+            }
+        }
+        1 => return MenuAction::Host,
+        3 => {
+            if menu.ip.trim().is_empty() {
+                menu.note = Some("type the host's IP first".into());
+                menu.sel = 2;
+            } else {
+                return MenuAction::Join;
+            }
+        }
+        _ => {
+            menu.screen = Screen::Title;
+            menu.sel = 2;
+            menu.note = None;
+        }
+    }
+    MenuAction::None
+}
+
 fn title_rects() -> Vec<Rect> {
     let (sw, sh) = (screen_width(), screen_height());
-    (0..3)
+    (0..4)
         .map(|i| Rect::new(sw / 2.0 - 190.0, sh * 0.44 + i as f32 * 82.0, 380.0, 66.0))
         .collect()
 }
@@ -2237,6 +2369,9 @@ fn mode_rects() -> Vec<Rect> {
 }
 
 fn menu_input(menu: &mut Menu) -> MenuAction {
+    if menu.screen == Screen::Online {
+        return online_input(menu);
+    }
     let rects = if menu.screen == Screen::Title {
         title_rects()
     } else {
@@ -2285,7 +2420,15 @@ fn menu_input(menu: &mut Menu) -> MenuAction {
                         menu.sel = 0;
                     }
                     1 => return MenuAction::Arena,
-                    2 => return MenuAction::Quit,
+                    2 => {
+                        menu.screen = Screen::Online;
+                        menu.sel = if menu.name.is_empty() { 0 } else { 1 };
+                        menu.note = None;
+                        if menu.lan_ip.is_none() {
+                            menu.lan_ip = net::local_ip();
+                        }
+                    }
+                    3 => return MenuAction::Quit,
                     _ => {}
                 }
             }
@@ -2308,7 +2451,7 @@ fn menu_input(menu: &mut Menu) -> MenuAction {
                 return MenuAction::Play(Mode::ALL[menu.sel]);
             }
         }
-        Screen::Playing | Screen::Arena => {}
+        Screen::Playing | Screen::Arena | Screen::Online => {}
     }
     MenuAction::None
 }
@@ -2528,6 +2671,137 @@ fn draw_menu(a: &Assets, menu: &Menu, ui: &Ui, now: f64) {
                 false,
             );
         }
+        Screen::Online => {
+            a.text_c(
+                "MULTIPLAYER",
+                sw / 2.0,
+                sh * 0.13,
+                44,
+                Color::new(0.92, 0.93, 1.0, 1.0),
+                true,
+            );
+            a.text_c(
+                "arena 10x10x10x10  ·  up to 12 players, bots fill empty seats",
+                sw / 2.0,
+                sh * 0.13 + 38.0,
+                16,
+                dim,
+                false,
+            );
+            let accent = Color::new(0.45, 1.0, 0.6, 1.0);
+            let host_sub = match &menu.lan_ip {
+                Some(ip) => format!("friends connect to {}", ip),
+                None => "friends connect to this computer's IP".to_string(),
+            };
+            let items: [(&str, String); 5] = [
+                ("YOUR NAME", menu.name.clone()),
+                ("HOST GAME", host_sub),
+                ("HOST IP", menu.ip.clone()),
+                ("JOIN", "connect to the IP above".to_string()),
+                ("BACK", String::new()),
+            ];
+            for (i, (r, (title, value))) in online_rects().into_iter().zip(items).enumerate() {
+                let sel = menu.sel == i;
+                draw_rectangle(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    Color::new(0.04, 0.04, 0.1, if sel { 0.92 } else { 0.72 }),
+                );
+                let border = if sel {
+                    accent
+                } else {
+                    Color::new(0.4, 0.45, 0.7, 0.45)
+                };
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, if sel { 2.5 } else { 1.0 }, border);
+                if sel {
+                    a.text_c(">", r.x - 22.0, r.y + r.h / 2.0, 26, accent, true);
+                }
+                if ONLINE_FIELDS[i] {
+                    // поле ввода: подпись сверху, текст и мигающий курсор
+                    a.text(title, r.x + 14.0, r.y + 18.0, 12, dim, true);
+                    let empty = value.is_empty();
+                    let shown = if empty {
+                        if i == 0 {
+                            "type your name"
+                        } else {
+                            "e.g. 192.168.1.5"
+                        }
+                    } else {
+                        value.as_str()
+                    };
+                    let tcol = if empty {
+                        Color::new(0.4, 0.42, 0.52, 1.0)
+                    } else {
+                        Color::new(0.95, 0.96, 1.0, 1.0)
+                    };
+                    a.text(shown, r.x + 14.0, r.y + 43.0, 22, tcol, true);
+                    if sel && (secs * 2.0).fract() < 0.5 {
+                        let w = if empty {
+                            0.0
+                        } else {
+                            a.measure(&value, 22, true).width
+                        };
+                        draw_line(
+                            r.x + 16.0 + w,
+                            r.y + 26.0,
+                            r.x + 16.0 + w,
+                            r.y + 48.0,
+                            2.0,
+                            accent,
+                        );
+                    }
+                } else {
+                    let tcol = if sel {
+                        accent
+                    } else {
+                        Color::new(0.9, 0.92, 1.0, 1.0)
+                    };
+                    let cy = r.y + r.h / 2.0 - if value.is_empty() { 0.0 } else { 9.0 };
+                    a.text_c(title, r.x + r.w / 2.0, cy, 24, tcol, true);
+                    if !value.is_empty() {
+                        a.text_c(
+                            &value,
+                            r.x + r.w / 2.0,
+                            r.y + r.h / 2.0 + 16.0,
+                            14,
+                            dim,
+                            false,
+                        );
+                    }
+                }
+            }
+            let last = online_rects()[4];
+            if let Some(note) = &menu.note {
+                a.text_c(
+                    note,
+                    sw / 2.0,
+                    last.y + last.h + 30.0,
+                    16,
+                    Color::new(1.0, 0.45, 0.45, 1.0),
+                    true,
+                );
+            }
+            for (k, line) in [
+                "Same Wi-Fi: join by the host's local IP.",
+                "Over the internet: both install Radmin VPN, ZeroTier or Tailscale, then use the host's IP from it.",
+                "The host may need to allow Snake 4D when Windows Firewall asks.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                a.text_c(line, sw / 2.0, sh - 110.0 + k as f32 * 21.0, 15, dim, false);
+            }
+            a.text_c(
+                "Up Down / Tab - choose     type to edit, Ctrl+V - paste     Enter - select     Esc - back",
+                sw / 2.0,
+                sh - 36.0,
+                15,
+                dim,
+                false,
+            );
+        }
         Screen::Playing | Screen::Arena => {}
     }
 }
@@ -2641,10 +2915,15 @@ async fn main() {
     let mut last_mouse: Option<Vec2> = None;
 
     // меню: на фоне змейка-автопилот сама ползает по вращающемуся тессеракту
+    let (net_name, net_ip) = load_net();
     let mut menu = Menu {
         screen: Screen::Title,
         sel: 0,
         mouse: Vec2::ZERO,
+        name: net_name,
+        ip: net_ip,
+        lan_ip: None,
+        note: None,
     };
     let mut bg_game = Game::new(false);
     let mut bg_view = View::new();
@@ -2659,8 +2938,18 @@ async fn main() {
         if menu.screen == Screen::Arena {
             let g = arena_game.as_mut().unwrap();
             if is_key_pressed(KeyCode::Escape) {
-                menu.screen = Screen::Title;
-                menu.sel = 1;
+                // сетевая игра: закрываем связь (и сервер, если мы хост) и возвращаемся в её меню
+                match g.online.as_ref().map(|o| o.server.is_some()) {
+                    None => {
+                        menu.screen = Screen::Title;
+                        menu.sel = 1;
+                    }
+                    Some(host) => {
+                        menu.screen = Screen::Online;
+                        menu.sel = if host { 1 } else { 3 };
+                    }
+                }
+                arena_game = None;
                 next_frame().await; // иначе меню увидит тот же Esc и закроет игру
                 continue;
             }
@@ -2722,6 +3011,40 @@ async fn main() {
                     let seed = (now * 1000.0) as u64 ^ 0x5eed;
                     arena_game = Some(arena_view::ArenaGame::new(now, seed));
                     menu.screen = Screen::Arena;
+                    play(&ui, &sfx.eat);
+                }
+                MenuAction::Host => {
+                    save_net(&menu.name, &menu.ip);
+                    let seed = (now * 1000.0) as u64 ^ 0x4057;
+                    match net::Server::start(net::PORT, seed) {
+                        Ok(server) => {
+                            let local = format!("127.0.0.1:{}", server.port);
+                            let client = net::Client::start(&local, &menu.name);
+                            let address = menu
+                                .lan_ip
+                                .clone()
+                                .unwrap_or_else(|| "this computer's IP".into());
+                            arena_game =
+                                Some(arena_view::ArenaGame::online(client, Some(server), address));
+                            menu.screen = Screen::Arena;
+                            menu.note = None;
+                            play(&ui, &sfx.eat);
+                        }
+                        Err(e) => {
+                            menu.note = Some(format!("can't host on port {}: {}", net::PORT, e));
+                        }
+                    }
+                }
+                MenuAction::Join => {
+                    save_net(&menu.name, &menu.ip);
+                    let client = net::Client::start(&menu.ip, &menu.name);
+                    arena_game = Some(arena_view::ArenaGame::online(
+                        client,
+                        None,
+                        menu.ip.trim().to_string(),
+                    ));
+                    menu.screen = Screen::Arena;
+                    menu.note = None;
                     play(&ui, &sfx.eat);
                 }
                 MenuAction::Play(mode) => {
@@ -3085,11 +3408,16 @@ async fn demo(dir: &str, a: &Assets, glow: &mut Glow, ui: &mut Ui) {
     for (screen, sel, name) in [
         (Screen::Title, 0, "rs_m_title"),
         (Screen::Modes, 1, "rs_n_modes"),
+        (Screen::Online, 2, "rs_s_multiplayer"),
     ] {
         let menu = Menu {
             screen,
             sel,
             mouse: Vec2::ZERO,
+            name: "Demo".into(),
+            ip: "192.168.1.5".into(),
+            lan_ip: Some("192.168.1.20".into()),
+            note: None,
         };
         for i in 0..3 {
             ui.in_menu = true;
@@ -3185,6 +3513,38 @@ async fn demo(dir: &str, a: &Assets, glow: &mut Glow, ui: &mut Ui) {
         }
         next_frame().await;
     }
+
+    // 8) сеть: свой сервер на свободном порту, подключаемся как хост, ждём пару тиков
+    let server = net::Server::start(0, 9).unwrap();
+    let local = format!("127.0.0.1:{}", server.port);
+    let mut g = arena_view::ArenaGame::online(
+        net::Client::start(&local, "Demo"),
+        Some(server),
+        "192.168.1.20".into(),
+    );
+    let start = get_time();
+    while get_time() - start < 8.0 {
+        let now = get_time();
+        g.update(now, get_frame_time(), ui, &Sfx::silent());
+        arena_view::draw_arena_frame(a, &g, glow, ui, now);
+        if g.arena.tick >= 6 {
+            save_png(&format!("{}/rs_r_online.png", dir));
+            break;
+        }
+        next_frame().await;
+    }
+    log += &format!(
+        "online: seated {} tick {} me={} snakes {}\n",
+        g.ready(),
+        g.arena.tick,
+        g.me,
+        g.arena
+            .snakes
+            .iter()
+            .map(|s| format!("{}{}", s.name, if s.bot { "(bot)" } else { "" }))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
 
     let _ = std::fs::write(format!("{}/rs_demo_log.txt", dir), log);
 }

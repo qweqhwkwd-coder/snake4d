@@ -24,6 +24,7 @@ Written in Rust with [macroquad](https://github.com/not-fl3/macroquad). No asset
 | **Hyperwalker** | turn-based | direction arrows only |
 | **Pro** | real time | direction arrows only |
 | **Arena** | real time, 10×10×10×10 board | you vs 5 bots, slither.io-style (see below) |
+| **Multiplayer** | the same arena online | up to 12 players, bots fill the empty seats |
 
 ### Arena rules
 
@@ -32,6 +33,26 @@ Written in Rust with [macroquad](https://github.com/not-fl3/macroquad). No asset
 - Two heads meet in the same cell → both die.
 - A dead snake turns into food and respawns after 3 seconds at base length.
 - Long snakes slowly lose length (like mass decay in agar.io), so nobody grows forever.
+
+## Multiplayer
+
+![Multiplayer menu](docs/screenshots/multiplayer.png)
+
+One player hosts and the others join by IP. There are no accounts and no central server.
+
+1. **Host:** open MULTIPLAYER, type your name, press **HOST GAME**. The screen shows the address friends should use. When Windows Firewall asks, allow Snake 4D (private networks are enough for Wi-Fi play).
+2. **Friends:** open MULTIPLAYER, type the host's IP into **HOST IP**, press **JOIN**.
+
+| Where your friends are | Which IP to use |
+|---|---|
+| Same Wi-Fi or LAN | the host's local IP, shown under HOST GAME |
+| Over the internet | everyone installs the same VPN app ([Radmin VPN](https://www.radmin-vpn.com/), [ZeroTier](https://www.zerotier.com/) or [Tailscale](https://tailscale.com/)) and joins one network; use the host's IP from that app |
+
+Port forwarding on the router also works: forward TCP port **40404** to the host. Everyone needs the same version of the game.
+
+When the host leaves, the game ends for everyone. When a player leaves, a bot takes over their snake.
+
+Under the hood: the host's game runs the server, which is the only place the rules are computed. Players send only their turns; every tick (0.45 s) the server sends everyone the whole board over TCP. Turns appear on your screen right away and are confirmed by the next update.
 
 ## Controls
 
@@ -79,13 +100,14 @@ Run the game-logic tests with `cargo test`.
 |---|---|
 | `src/main.rs` | single-player game, 4D projection, rendering, bloom, menu, sounds |
 | `src/arena.rs` | arena rules without graphics: multi-snake movement, collisions, food, bots, tests |
-| `src/arena_view.rs` | arena rendering and HUD |
+| `src/arena_view.rs` | arena rendering, HUD, applying server updates |
+| `src/net.rs` | multiplayer: host server, client, message format, network tests |
 
 Code comments are in Russian.
 
 ## Roadmap
 
-- [ ] **Online multiplayer for the arena.** A host runs an authoritative server, players send key presses, and the server broadcasts the state each tick. `arena.rs` is already written as the server-side logic.
+- [x] Online multiplayer for the arena.
 - [ ] Linux and macOS builds in Releases.
 - [ ] Your idea: open an [issue](../../issues) or a [discussion](../../discussions).
 

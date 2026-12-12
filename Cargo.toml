@@ -1,6 +1,6 @@
 [package]
 name = "snake4d-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A snake that lives inside a rotating tesseract: 4D snake with single-player modes and a slither.io-style arena"
 license = "MIT"
@@ -8,4 +8,6 @@ repository = "https://github.com/qweqhwkwd-coder/snake4d"
 readme = "README.md"
 
 [dependencies]
+bincode = "1.3"
 macroquad = { version = "0.4.16", features = ["audio"] }
+serde = { version = "1.0.230", features = ["derive"] }

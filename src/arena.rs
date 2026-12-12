@@ -10,9 +10,13 @@
 //!
 //! Модуль без графики: его считает сервер (и сейчас - офлайн-игра), а клиенты только рисуют.
 
+use serde::{Deserialize, Serialize};
+
 pub type Cell = [i32; 4];
 
 pub const SIZE: i32 = 10;
+/// Длительность хода на арене, сек.
+pub const TICK: f64 = 0.45;
 pub const BASE_LEN: usize = 3;
 pub const RESPAWN: f64 = 3.0;
 pub const FOOD_MIN: usize = 60;
@@ -78,7 +82,7 @@ impl Rng {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Reason {
     Wall,
     Itself,
@@ -86,7 +90,7 @@ pub enum Reason {
     HeadOn(usize), // встретился головой с этой змеёй
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     Ate {
         snake: usize,
@@ -103,7 +107,7 @@ pub enum Event {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Snake {
     pub name: String,
     pub bot: bool,
@@ -181,6 +185,36 @@ impl Arena {
         self.snakes.len() - 1
     }
 
+    /// Посадить игрока на место бота (или добавить новое место, если ботов нет).
+    /// Змея бота исчезает, игрок появится на следующем тике.
+    pub fn seat_player(&mut self, name: &str, max: usize) -> Option<usize> {
+        let i = match self.snakes.iter().position(|s| s.bot) {
+            Some(i) => i,
+            None if self.snakes.len() < max => self.add_snake(name, false),
+            None => return None,
+        };
+        let s = &mut self.snakes[i];
+        s.name = name.to_string();
+        s.bot = false;
+        s.alive = false;
+        s.respawn_at = f64::NEG_INFINITY;
+        s.queue.clear();
+        s.kills = 0;
+        s.best = 0;
+        s.death = None;
+        Some(i)
+    }
+
+    /// Игрок ушёл: его змею дальше ведёт бот.
+    pub fn free_seat(&mut self, i: usize, bot_name: &str) {
+        let s = &mut self.snakes[i];
+        s.name = bot_name.to_string();
+        s.bot = true;
+        s.queue.clear();
+        s.kills = 0;
+        s.best = s.body.len();
+    }
+
     /// Карта «клетка -> чья змея там лежит». Хвосты, которые на этом тике уползут, не считаются.
     fn occupancy(&self, tails_move: bool) -> Vec<Option<u8>> {
         let mut occ = vec![None; CELLS];
@@ -219,7 +253,8 @@ impl Arena {
             let fits = body
                 .iter()
                 .all(|&c| self.free_cell(c, &occ) && !self.food.contains(&c))
-                && inside(add(head, dir))
+                // впереди хотя бы 3 клетки: игроку (особенно по сети) нужно время среагировать
+                && (1..=3).all(|k| inside(add(head, dir.map(|v| v * k))))
                 && self
                     .snakes
                     .iter()
@@ -718,5 +753,25 @@ mod tests {
         );
         assert!(longest > 15, "боты должны уметь расти");
         assert!(deaths > 5, "боты не должны быть бессмертными");
+    }
+
+    #[test]
+    fn players_take_bot_seats_then_new_seats_up_to_max() {
+        let mut a = Arena::new(3);
+        a.add_snake("bot1", true);
+        a.add_snake("bot2", true);
+        a.step(0.0);
+        assert_eq!(a.seat_player("Ann", 3), Some(0));
+        assert!(!a.snakes[0].bot && !a.snakes[0].alive);
+        assert_eq!(a.seat_player("Bob", 3), Some(1));
+        assert_eq!(a.seat_player("Cid", 3), Some(2));
+        assert_eq!(a.seat_player("Dan", 3), None);
+        a.step(1.0);
+        assert!(a.snakes.iter().all(|s| s.alive), "игроки появились на поле");
+        a.free_seat(1, "bot9");
+        assert!(
+            a.snakes[1].bot && a.snakes[1].alive,
+            "змею ушедшего ведёт бот"
+        );
     }
 }
