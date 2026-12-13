@@ -1073,6 +1073,7 @@ struct Frame<'a> {
 }
 
 /// Кольцо трубки тела на экране: центр, поперечное направление, радиус, цвет.
+#[derive(Clone, Copy)]
 struct Ring {
     pos: Vec2,
     side: Vec2,
@@ -1172,7 +1173,7 @@ fn flush_mesh(mesh: &mut Mesh) {
 enum TubePart {
     Body(usize),      // кусок трубки между кольцами i и i+1
     Cap(usize, Vec2), // скруглённый конец трубки: кольцо и направление наружу
-    Disc(usize),      // трубка, повёрнутая к камере торцом: на экране это просто кружок
+    Disc(usize),      // крутой сгиб между кольцами i и i+1: рисуется прямой капсулой
 }
 
 /// Тело змеи - одна гладкая трубка. Путь по клеткам скругляется прямо в 4D (углы - кривые Безье),
@@ -1311,9 +1312,21 @@ fn draw_tube_part(mesh: &mut Mesh, rings: &[Ring], part: TubePart, glow: bool) {
         TubePart::Body(j) => tube_piece(mesh, &rings[j], &rings[j + 1], glow),
         TubePart::Cap(j, out) => tube_cap(mesh, &rings[j], out, glow),
         TubePart::Disc(j) => {
-            let out = vec2(rings[j].side.y, -rings[j].side.x);
-            tube_cap(mesh, &rings[j], out, glow);
-            tube_cap(mesh, &rings[j], -out, glow);
+            // крутой сгиб: прямая капсула от кольца до кольца. Её бока берутся поперёк самого
+            // куска, а не по изгибу, поэтому складываться ей не во что. Раньше тут рисовался
+            // один кружок, и на длинной змее тело распадалось на отдельные палки
+            let (a, b) = (&rings[j], &rings[j + 1]);
+            let chord = b.pos - a.pos;
+            let dir = if chord.length() > 0.5 {
+                chord.normalize()
+            } else {
+                vec2(a.side.y, -a.side.x)
+            };
+            let side = vec2(-dir.y, dir.x);
+            let (a, b) = (Ring { side, ..*a }, Ring { side, ..*b });
+            tube_piece(mesh, &a, &b, glow);
+            tube_cap(mesh, &a, -dir, glow);
+            tube_cap(mesh, &b, dir, glow);
         }
     }
     // macroquad рисует не больше 5000 индексов за вызов
