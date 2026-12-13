@@ -1,0 +1,76 @@
+name: macOS build
+
+# Собирает Snake4D.app (Apple Silicon + Intel) и прикладывает zip к релизу.
+# Запускается сам при публикации релиза, или вручную с номером тега.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the Mac build to (e.g. v0.2.3)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build both architectures
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Make Snake4D.app
+        run: |
+          VERSION="${TAG#v}"
+          APP=dist/Snake4D.app
+          mkdir -p "$APP/Contents/MacOS"
+          lipo -create -output "$APP/Contents/MacOS/snake4d" \
+            target/aarch64-apple-darwin/release/snake4d-rs \
+            target/x86_64-apple-darwin/release/snake4d-rs
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Snake4D</string>
+            <key>CFBundleDisplayName</key><string>Snake 4D</string>
+            <key>CFBundleIdentifier</key><string>io.github.qweqhwkwd-coder.snake4d</string>
+            <key>CFBundleExecutable</key><string>snake4d</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          sed -i '' 's/^          //' "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --verbose "$APP"
+          lipo -info "$APP/Contents/MacOS/snake4d"
+          cp README.md LICENSE dist/
+          cd dist && ditto -c -k --sequesterRsrc --keepParent Snake4D.app snake4d-mac.zip
+          zip -j snake4d-mac.zip README.md LICENSE
+          unzip -l snake4d-mac.zip
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/snake4d-mac.zip --clobber

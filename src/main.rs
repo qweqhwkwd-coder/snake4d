@@ -2238,6 +2238,13 @@ fn play(ui: &Ui, s: &Option<Sound>) {
 // ------------------------------------------------------------------ рекорд (идея Pella86 / anonsmoose)
 
 fn best_path() -> std::path::PathBuf {
+    // на Mac приложение лежит в .app, куда писать нельзя: сохранения идут в Application Support
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = std::path::Path::new(&home).join("Library/Application Support/Snake4D");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join("snake4d_best.txt");
+    }
     let dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))

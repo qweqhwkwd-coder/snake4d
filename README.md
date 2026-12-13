@@ -14,7 +14,9 @@ Written in Rust with [macroquad](https://github.com/not-fl3/macroquad). No asset
 
 **Windows:** download `snake4d-windows-x64.zip` from [Releases](../../releases), unzip it and run `snake4d.exe`.
 
-**Other platforms:** build it from source (see below). macroquad runs on Linux and macOS, but only the Windows build has been tested so far.
+**Mac (Apple Silicon and Intel, macOS 11+):** download `snake4d-mac.zip` from [Releases](../../releases), unzip it and open **Snake4D.app**. The app isn't notarized by Apple, so the first launch is blocked: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (once). Saves go to `~/Library/Application Support/Snake4D`.
+
+**Linux:** build it from source (see below).
 
 ## Modes
 
@@ -111,7 +113,8 @@ Code comments are in Russian.
 ## Roadmap
 
 - [x] Online multiplayer for the arena.
-- [ ] Linux and macOS builds in Releases.
+- [x] macOS build in Releases.
+- [ ] Linux build in Releases.
 - [ ] Your idea: open an [issue](../../issues) or a [discussion](../../discussions).
 
 ## Contributing
